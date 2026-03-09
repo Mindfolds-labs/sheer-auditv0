@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+import subprocess
 from typing import Dict
 
 import toml
@@ -15,19 +17,44 @@ class AxisFoldsLock:
 
     def generate_folds_lock(self, pyproject_path: str = "pyproject.toml") -> Dict[str, object]:
         path = Path(pyproject_path)
-        raw = toml.loads(path.read_text(encoding="utf-8"))
-        deps = raw.get("project", {}).get("dependencies", [])
 
         components: Dict[str, str] = {}
-        for dep in deps:
-            name, version = self._split_dependency(dep)
-            components[name] = version
+        if pyproject_path == "pyproject.toml":
+            components = self._load_components_from_environment()
+
+        if not components:
+            raw = toml.loads(path.read_text(encoding="utf-8"))
+            deps = raw.get("project", {}).get("dependencies", [])
+
+            for dep in deps:
+                name, version = self._split_dependency(dep)
+                components[name] = version
+
+        canonical = "\n".join(f"{name}=={version}" for name, version in sorted(components.items()))
 
         return {
             "project": self.project_name,
             "lock_date": "static",
             "components": dict(sorted(components.items())),
+            "sha256": sha256(canonical.encode("utf-8")).hexdigest(),
         }
+
+    @staticmethod
+    def _load_components_from_environment() -> Dict[str, str]:
+        result = subprocess.run(
+            ["pip", "freeze"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        components: Dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line or "==" not in line:
+                continue
+            name, version = line.split("==", 1)
+            components[name.strip()] = version.strip()
+        return dict(sorted(components.items()))
 
     def write_folds_file(self, output_path: str = "requirements_v2_0_3.folds", pyproject_path: str = "pyproject.toml") -> str:
         lock = self.generate_folds_lock(pyproject_path=pyproject_path)
