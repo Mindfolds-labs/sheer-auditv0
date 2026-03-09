@@ -19,12 +19,10 @@ from .model.schema import Finding, RepoInfo, RepoModel
 from .scan.advanced import SheerAdvancedEngine
 
 app = typer.Typer(help="Sheer Audit CLI")
-analyze_app = typer.Typer(help="Análise granular de componentes")
 blueprint_app = typer.Typer(help="Blueprinting arquitetural")
 evolution_app = typer.Typer(help="Comandos de evolução")
 console = Console()
 
-app.add_typer(analyze_app, name="analyze")
 app.add_typer(blueprint_app, name="blueprint")
 app.add_typer(evolution_app, name="evolution")
 
@@ -186,11 +184,29 @@ def snapshot_command(
 
 @app.command("analyze")
 def analyze_command(
+    mode: str = typer.Argument("", help="Modo opcional. Use `component` para análise granular persistida."),
+    name: str = typer.Argument("", help="Identificador do componente quando modo=component."),
     component: list[str] = typer.Option([], "--component", help="Filtro de componente(s) por substring."),
     repo_path: str = typer.Option(".", help="Raiz do repositório analisado."),
     output: str = typer.Option("docs/sheeraudit/2.0.0/component_analysis.json", help="Saída JSON."),
+    sql_path: str = typer.Option("docs/sheer_audit/vault/lineage.db", help="Banco SQL de linhagem."),
+    blob_root: str = typer.Option("docs/sheer_audit/2.0.0/data", help="Diretório NoSQL de blobs."),
+    version_tag: str = typer.Option("2.0.0", help="Versão de referência para o registro."),
 ) -> None:
-    """Executa análise granular por componente (um ou vários)."""
+    """Executa análise de componentes (resumo ou granular persistida)."""
+
+    if mode == "component":
+        if not name:
+            raise typer.BadParameter("Informe o identificador do componente: analyze component <nome>.")
+        engine = SheerAdvancedEngine(repo_path)
+        hybrid = HybridAuditDB(sql_path=sql_path, blob_root=blob_root)
+        component_data = engine.analyze_component(name)
+        record = hybrid.persist_component_audit(component_data=component_data, version_tag=version_tag)
+        console.print_json(json.dumps(record, ensure_ascii=False))
+        return
+
+    if mode:
+        raise typer.BadParameter("Modo inválido. Use vazio (default) ou `component`.")
 
     engine = SheerAdvancedEngine(repo_path)
     components = engine.build_component_inventory()
@@ -277,17 +293,24 @@ def blueprint_generate_command(
 
 @blueprint_app.command("diff")
 def blueprint_diff_command(
-    old_snapshot: str = typer.Option(..., "--old", help="Snapshot base."),
-    new_snapshot: str = typer.Option(..., "--new", help="Snapshot alvo."),
+    old_arg: str = typer.Argument("", help="Snapshot base (forma posicional)."),
+    new_arg: str = typer.Argument("", help="Snapshot alvo (forma posicional)."),
+    old_snapshot: str = typer.Option("", "--old", help="Snapshot base."),
+    new_snapshot: str = typer.Option("", "--new", help="Snapshot alvo."),
     output: str = typer.Option("docs/sheeraudit/2.0.0/reports/BLUEPRINT_DIFF.md", help="Arquivo markdown."),
     vault_path: str = typer.Option("docs/sheer_audit/vault/audit.sheerdb", help="Arquivo SheerDB."),
 ) -> None:
     """Gera diff arquitetural entre snapshots."""
 
+    baseline = old_snapshot or old_arg
+    target_snapshot = new_snapshot or new_arg
+    if not baseline or not target_snapshot:
+        raise typer.BadParameter("Informe snapshots via posição (`blueprint diff s1 s2`) ou flags (--old/--new).")
+
     db = SheerDBEngine(vault_path=vault_path)
-    diff = db.diff_snapshots(old_snapshot, new_snapshot)
+    diff = db.diff_snapshots(baseline, target_snapshot)
     lines = [
-        f"# Blueprint Diff `{old_snapshot}` → `{new_snapshot}`",
+        f"# Blueprint Diff `{baseline}` → `{target_snapshot}`",
         "",
         "## Componentes",
         f"- Adicionados: **{len(diff['components']['added'])}**",
@@ -306,14 +329,22 @@ def blueprint_diff_command(
     console.print(f"🧩 Blueprint diff salvo em {target}")
 
 
-@app.command("evolution")
+@evolution_app.command("diff")
 def evolution_command(
     old_snapshot: str = typer.Option(..., "--old", help="Snapshot base para comparação."),
     new_snapshot: str = typer.Option(..., "--new", help="Snapshot alvo para comparação."),
-    markdown_out: str = typer.Option("docs/sheer_audit/RELATORIO_EVOLUCAO.md", help="Relatório de evolução."),
-    issue_out: str = typer.Option("docs/issues/0004-evolution-generated.md", help="Issue derivada."),
-    adr_out: str = typer.Option("docs/architecture/adr/ADR-0020-evolution-governance.md", help="ADR derivado."),
-    blueprint_out: str = typer.Option("docs/BLUEPRINT.md", help="Blueprint derivado do diff."),
+    markdown_out: str = typer.Option(
+        "docs/sheer_audit/RELATORIO_EVOLUCAO.md",
+        "--markdown-out",
+        help="Relatório de evolução.",
+    ),
+    issue_out: str = typer.Option("docs/issues/0004-evolution-generated.md", "--issue-out", help="Issue derivada."),
+    adr_out: str = typer.Option(
+        "docs/architecture/adr/ADR-0020-evolution-governance.md",
+        "--adr-out",
+        help="ADR derivado.",
+    ),
+    blueprint_out: str = typer.Option("docs/BLUEPRINT.md", "--blueprint-out", help="Blueprint derivado do diff."),
     vault_path: str = typer.Option("docs/sheer_audit/vault/audit.sheerdb", help="Arquivo SheerDB."),
 ) -> None:
     """Compara snapshots e gera relatório + artefatos de governança (issue/ADR/blueprint)."""
@@ -362,6 +393,46 @@ def evolution_command(
         "📈 Evolução gerada com sucesso: "
         f"relatório={markdown_out}, issue={issue_out}, adr={adr_out}, blueprint={blueprint_out}."
     )
+
+
+@app.command("evolution-graph")
+def evolution_graph_alias(
+    output: str = typer.Option("docs/sheer_audit/EVOLUTION_GRAPH.md", help="Saída markdown do grafo temporal."),
+    vault_path: str = typer.Option("docs/sheer_audit/vault/audit.sheerdb", help="Arquivo SheerDB."),
+) -> None:
+    """Alias compatível para `evolution graph`."""
+
+    evolution_graph_command(output=output, vault_path=vault_path)
+
+
+@app.command("evolution-health")
+def evolution_health_alias(
+    output: str = typer.Option("", help="Arquivo opcional para persistir o JSON de saúde."),
+    vault_path: str = typer.Option("docs/sheer_audit/vault/audit.sheerdb", help="Arquivo SheerDB."),
+) -> None:
+    """Alias compatível para `evolution health`."""
+
+    db = SheerDBEngine(vault_path=vault_path)
+    snapshots = db.list_snapshots()
+    component_changes: dict[str, int] = {}
+    for index in range(1, len(snapshots)):
+        old_id = str(snapshots[index - 1].get("snapshot_id", ""))
+        new_id = str(snapshots[index].get("snapshot_id", ""))
+        diff = db.diff_snapshots(old_id, new_id)
+        for changed in diff["components"]["changed"]:
+            component_changes[changed] = component_changes.get(changed, 0) + 1
+
+    report = {
+        "mature": sorted([name for name, churn in component_changes.items() if churn <= 1]),
+        "risk_zones": sorted([name for name, churn in component_changes.items() if churn > 1]),
+    }
+
+    if output:
+        target = Path(output)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    console.print_json(json.dumps(report, ensure_ascii=False))
 
 
 @evolution_app.command("graph")
@@ -458,7 +529,7 @@ def db_command(
 
     if export_csv:
         count = db.export_csv(export_csv)
-        console.print(f"CSV exportado em {export_csv} com {count} entradas válidas.")
+        console.print(f"CSV exportado em {export_csv} com {int(count)} entradas válidas.")
 
     if list_snapshots:
         snapshots = db.list_snapshots()
@@ -470,70 +541,6 @@ def db_command(
 
     if not any([init, verify, export_csv, list_snapshots, purge]):
         console.print("Nenhuma operação escolhida. Use --help.")
-
-
-@analyze_app.command("component")
-def analyze_component_command(
-    name: str = typer.Argument(..., help="Identificador do componente (arquivo.py:símbolo ou módulo)."),
-    repo_path: str = typer.Option(".", help="Raiz do repositório."),
-    sql_path: str = typer.Option("docs/sheer_audit/vault/lineage.db", help="Banco SQL de linhagem."),
-    blob_root: str = typer.Option("docs/sheer_audit/2.0.0/data", help="Diretório NoSQL de blobs."),
-    version_tag: str = typer.Option("2.0.0", help="Versão de referência para o registro."),
-) -> None:
-    """Analisa um único componente e persiste AST em camada híbrida."""
-
-    engine = SheerAdvancedEngine(repo_path)
-    hybrid = HybridAuditDB(sql_path=sql_path, blob_root=blob_root)
-    component_data = engine.analyze_component(name)
-    record = hybrid.persist_component_audit(component_data=component_data, version_tag=version_tag)
-    console.print_json(json.dumps(record, ensure_ascii=False))
-
-
-@blueprint_app.command("generate")
-def blueprint_generate_command(
-    repo_path: str = typer.Option(".", help="Raiz do repositório."),
-    output: str = typer.Option("docs/BLUEPRINT.md", help="Saída do blueprint markdown."),
-) -> None:
-    """Gera blueprint textual do estado atual."""
-
-    engine = SheerAdvancedEngine(repo_path)
-    components = engine.build_component_inventory()
-    execution_tree = engine.build_execution_tree()
-
-    lines = ["# Blueprint Atual", "", f"- Componentes: **{len(components)}**", "", "## Execução"]
-    for module_name, symbols in execution_tree.items():
-        lines.append(f"- `{module_name}`: {', '.join(symbols)}")
-
-    target = Path(output)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(lines), encoding="utf-8")
-    console.print(f"🧭 Blueprint gerado em {target.as_posix()}.")
-
-
-@blueprint_app.command("diff")
-def blueprint_diff_command(
-    v1: str = typer.Argument(..., help="Snapshot base."),
-    v2: str = typer.Argument(..., help="Snapshot alvo."),
-    output: str = typer.Option("docs/sheer_audit/BLUEPRINT_DIFF.md", help="Saída do diff."),
-    vault_path: str = typer.Option("docs/sheer_audit/vault/audit.sheerdb", help="Arquivo SheerDB."),
-) -> None:
-    """Mostra alterações arquiteturais entre dois snapshots."""
-
-    db = SheerDBEngine(vault_path=vault_path)
-    diff = db.diff_snapshots(v1, v2)
-    lines = [
-        f"# Blueprint Diff `{v1}` -> `{v2}`",
-        "",
-        "## Componentes",
-        f"- Adicionados: {', '.join(diff['components']['added']) or 'nenhum'}",
-        f"- Removidos: {', '.join(diff['components']['removed']) or 'nenhum'}",
-        f"- Alterados: {', '.join(diff['components']['changed']) or 'nenhum'}",
-    ]
-
-    target = Path(output)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(lines), encoding="utf-8")
-    console.print(f"🧩 Blueprint diff gerado em {target.as_posix()}.")
 
 
 @app.command()

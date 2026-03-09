@@ -6,8 +6,29 @@ import hmac
 import json
 import os
 from datetime import datetime, timezone
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Sequence
+
+
+@dataclass(frozen=True)
+class ExportCSVResult:
+    """Resultado compatível: comporta contagem e caminho exportado."""
+
+    path: Path
+    rows: int
+
+    def exists(self) -> bool:
+        return self.path.exists()
+
+    def __int__(self) -> int:
+        return self.rows
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, int):
+            return self.rows == other
+        return super().__eq__(other)
+
 
 
 class SheerDBEngine:
@@ -223,7 +244,7 @@ class SheerDBEngine:
         target.write_text("\n".join(lines), encoding="utf-8")
         return diff
 
-    def export_csv(self, output_path: str) -> int:
+    def export_csv(self, output_path: str) -> ExportCSVResult:
         rows: List[Dict[str, object]] = list(self._iter_verified_entries())
 
         target = Path(output_path)
@@ -241,7 +262,7 @@ class SheerDBEngine:
                     ]
                 )
 
-        return len(rows)
+        return ExportCSVResult(path=target, rows=len(rows))
 
     def purge(self) -> None:
         if self.path.exists():
